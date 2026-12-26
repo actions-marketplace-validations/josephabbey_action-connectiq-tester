@@ -19,9 +19,22 @@ inputs:
     description: "The type checking level for monkeyc (0=off, 1=gradual, 2=informative, 3=strict)"
     required: false
     default: '3'
+  mode:
+    description: "The execution mode: 'test' runs the unit test suite, 'app' runs the full application"
+    required: false
+    default: test
+  timeout:
+    description: "In app mode, the maximum number of seconds to run the application before stopping it"
+    required: false
+    default: '30'
+  log-pattern:
+    description: "In app mode, an optional extended regular expression to wait for in the application log output"
+    required: false
 outputs:
   status:
-    description: "'success' if tests succeeded, 'failure' if not"
+    description: "'success' if the run succeeded, 'failure' if not"
+  log-file:
+    description: "The path of the debug log file relative to the workspace"
 runs:
   using: 'docker'
   image: 'docker://ghcr.io/josephabbey/action-connectiq-tester:latest'
@@ -31,6 +44,9 @@ runs:
     - ${{inputs.certificate}}
     - ${{inputs.settings}}
     - ${{inputs.typecheck}}
+    - ${{inputs.mode}}
+    - ${{inputs.timeout}}
+    - ${{inputs['log-pattern']}}
 branding:
   icon: 'triangle'
   color: 'blue'

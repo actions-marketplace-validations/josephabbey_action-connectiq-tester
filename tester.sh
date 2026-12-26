@@ -5,6 +5,9 @@ DEVICE_ID=${1:-fenix7}
 CERTIFICATE_PATH=$2
 SETTINGS_PATH=$3
 TYPECHECK_LEVEL=${4:-3}
+MODE=${5:-test}
+APP_TIMEOUT=${6:-30}
+LOG_PATTERN=$7
 
 #fail if one of the commands fails
 #BUG it's not possible to set this flag, as monkeydo returns a non-zero exit code even when tests succeed
@@ -46,6 +49,38 @@ then
 	exit 1
 fi
 
+#validate mode
+case "$MODE" in
+	test|app)
+		;;
+	*)
+		info "Invalid mode [$MODE]! Expected one of: test, app."
+		exit 1
+		;;
+esac
+
+if [[ $MODE == app ]]
+then
+	#validate timeout
+	if [[ ! $APP_TIMEOUT =~ ^[1-9][0-9]*$ ]]
+	then
+		info "Invalid timeout [$APP_TIMEOUT]! Expected a positive integer number of seconds."
+		exit 1
+	fi
+
+	#validate log pattern
+	if [[ -n $LOG_PATTERN ]]
+	then
+		grep -Eq -- "$LOG_PATTERN" /dev/null 2>/dev/null
+		pattern_result=$?
+		if [[ $pattern_result -eq 2 ]]
+		then
+			info "Invalid log pattern [$LOG_PATTERN]!"
+			exit 1
+		fi
+	fi
+fi
+
 #generate temporary certificate if required
 if [[ -z $CERTIFICATE_PATH ]]
 then
@@ -56,8 +91,13 @@ fi
 
 #compile application
 info "Compiling application with typecheck level [$TYPECHECK_LEVEL]..."
+compile_args=(-f monkey.jungle -d "$DEVICE_ID" -o bin/app.prg -y "$CERTIFICATE_PATH" -l "$TYPECHECK_LEVEL")
+if [[ $MODE == test ]]
+then
+	compile_args+=(-t)
+fi
 
-if ! monkeyc -f monkey.jungle -d "$DEVICE_ID" -o bin/app.prg -y "$CERTIFICATE_PATH" -t -l "$TYPECHECK_LEVEL"; then
+if ! monkeyc "${compile_args[@]}"; then
 	info "Compilation failed!"
 	exit 1
 fi
@@ -88,6 +128,86 @@ then
 	monkeydo bin/app.prg "$DEVICE_ID" -t __connectiq_tester_init_settings__ > /dev/null 2>&1
 	mkdir -p /tmp/com.garmin.connectiq/GARMIN/APPS/SETTINGS
 	cp "$SETTINGS_PATH" /tmp/com.garmin.connectiq/GARMIN/APPS/SETTINGS/APP.SET
+fi
+
+#run the application without the test suite
+if [[ $MODE == app ]]
+then
+	info "Running application for up to ${APP_TIMEOUT}s..."
+	if [[ -n $LOG_PATTERN ]]
+	then
+		info "Waiting for log pattern [$LOG_PATTERN]..."
+	fi
+
+	app_result_file=/tmp/app.log
+	: > "$app_result_file"
+
+	timeout --signal=TERM --kill-after=5 "$APP_TIMEOUT" monkeydo bin/app.prg "$DEVICE_ID" > "$app_result_file" 2>&1 &
+	run_pid=$!
+
+	matched=false
+	while kill -0 "$run_pid" 2>/dev/null
+	do
+		if [[ -n $LOG_PATTERN ]] && grep -Eq -- "$LOG_PATTERN" "$app_result_file" 2>/dev/null
+		then
+			matched=true
+			info "Log matched pattern [$LOG_PATTERN], stopping application..."
+			kill "$run_pid" 2>/dev/null || true
+			break
+		fi
+		sleep 0.2
+	done
+
+	wait "$run_pid" 2>/dev/null
+	rc=$?
+
+	#in any case, print the result
+	info < "$app_result_file"
+
+	if [[ $matched == true ]]
+	then
+		info "Success! Log matched pattern [$LOG_PATTERN]."
+		exit 0
+	fi
+
+	if [[ $rc -eq 2 ]] || grep -q "Encountered an app crash." "$app_result_file" 2>/dev/null
+	then
+		info "Failure! Application crashed."
+		exit 1
+	fi
+
+	#the pattern may have been logged just before the application stopped
+	if [[ -n $LOG_PATTERN ]] && grep -Eq -- "$LOG_PATTERN" "$app_result_file" 2>/dev/null
+	then
+		info "Success! Log matched pattern [$LOG_PATTERN]."
+		exit 0
+	fi
+
+	if [[ $rc -eq 124 ]]
+	then
+		if [[ -n $LOG_PATTERN ]]
+		then
+			info "Failure! Log pattern [$LOG_PATTERN] was not matched before timeout."
+			exit 1
+		fi
+		info "Success! Application ran for [$APP_TIMEOUT]s without crashing."
+		exit 0
+	fi
+
+	if [[ $rc -ne 0 ]]
+	then
+		info "Failure! Application exited with code [$rc]."
+		exit 1
+	fi
+
+	if [[ -n $LOG_PATTERN ]]
+	then
+		info "Failure! Log pattern [$LOG_PATTERN] was not matched before the application exited."
+		exit 1
+	fi
+
+	info "Success! Application exited normally."
+	exit 0
 fi
 
 #run tests

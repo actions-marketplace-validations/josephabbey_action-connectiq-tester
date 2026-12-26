@@ -9,6 +9,16 @@ DEVICE_ID=$2
 CERTIFICATE_PATH=$3
 SETTINGS_PATH=$4
 TYPECHECK_LEVEL=${5:-3}
+MODE=${6:-test}
+APP_TIMEOUT=${7:-30}
+LOG_PATTERN=$8
+
+#write the debug output to a log file in the workspace so later steps can read it
+LOG_FILE_NAME=connectiq-tester.log
+WORKSPACE_DIR=${GITHUB_WORKSPACE:-$(pwd)}
+LOG_FILE="$WORKSPACE_DIR/$LOG_FILE_NAME"
+: > "$LOG_FILE"
+chmod 644 "$LOG_FILE" 2>/dev/null || true
 
 function info {
 	#retrieve message from the parameter
@@ -16,6 +26,7 @@ function info {
 	then
 		message="$1"
 		echo -e "::debug::$message"
+		echo -e "$message" >> "$LOG_FILE"
 	#or read the message directly
 	else
 		while read -r message
@@ -38,13 +49,14 @@ then
 	info "Now in folder $(pwd)"
 fi
 
-#run tests
-info "Running tests on device [$DEVICE_ID] with certificate [$CERTIFICATE_PATH], settings [$SETTINGS_PATH], typecheck level [$TYPECHECK_LEVEL]..."
-tester.sh "$DEVICE_ID" "$CERTIFICATE_PATH" "$SETTINGS_PATH" "$TYPECHECK_LEVEL" | info
+#run tests or the application
+info "Running in [$MODE] mode on device [$DEVICE_ID] with certificate [$CERTIFICATE_PATH], settings [$SETTINGS_PATH], typecheck level [$TYPECHECK_LEVEL]..."
+tester.sh "$DEVICE_ID" "$CERTIFICATE_PATH" "$SETTINGS_PATH" "$TYPECHECK_LEVEL" "$MODE" "$APP_TIMEOUT" "$LOG_PATTERN" | info
 result="${PIPESTATUS[0]}"
-info "Test finished with result code $result"
+info "Run finished with result code $result"
 
-#set output variable
+#set output variables
+echo "log-file=$LOG_FILE_NAME" >> "$GITHUB_OUTPUT"
 if [[ $result -eq 0 ]];
 then
 	echo "status=success" >> "$GITHUB_OUTPUT"

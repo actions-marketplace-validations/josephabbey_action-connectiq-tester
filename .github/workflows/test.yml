@@ -46,6 +46,14 @@ jobs:
         if: steps.test_working.outputs.status != 'success'
         run: exit 1
 
+      - name: Check that the log file output exists and contains debug output
+        env:
+          LOG_FILE: ${{ steps.test_working.outputs['log-file'] }}
+        run: |
+          test -n "$LOG_FILE"
+          test -f "$LOG_FILE"
+          grep -q "PASSED" "$LOG_FILE"
+
       # check a working app with a custom certificate
       - name: Generate certificate
         run: openssl genrsa -out test/app/key.pem 4096 && openssl pkcs8 -topk8 -inform PEM -outform DER -in test/app/key.pem -out test/app/key.der -nocrypt
@@ -126,4 +134,102 @@ jobs:
         continue-on-error: true
       - name: Check that action returned a success status
         if: steps.test_settings_loaded.outputs.status != 'success'
+        run: exit 1
+
+      # check full app mode
+      - name: Run full app until timeout
+        id: test_app_timeout
+        uses: ./
+        with:
+          path: test/app-run
+          device: fr945
+          mode: app
+          timeout: '15'
+        continue-on-error: true
+      - name: Check that app mode returned a success status on timeout
+        if: steps.test_app_timeout.outputs.status != 'success'
+        run: exit 1
+
+      - name: Run full app until log pattern matches
+        id: test_app_log_match
+        uses: ./
+        with:
+          path: test/app-run
+          device: fr945
+          mode: app
+          timeout: '30'
+          log-pattern: 'READY_MARKER'
+        continue-on-error: true
+      - name: Check that app mode returned a success status on log match
+        if: steps.test_app_log_match.outputs.status != 'success'
+        run: exit 1
+
+      - name: Check that the app log file contains the matched output
+        env:
+          LOG_FILE: ${{ steps.test_app_log_match.outputs['log-file'] }}
+        run: |
+          test -f "$LOG_FILE"
+          grep -q "READY_MARKER" "$LOG_FILE"
+
+      - name: Run full app with unmatched log pattern
+        id: test_app_log_timeout
+        uses: ./
+        with:
+          path: test/app-run
+          device: fr945
+          mode: app
+          timeout: '12'
+          log-pattern: 'NEVER_MATCHES_THIS'
+        continue-on-error: true
+      - name: Check that app mode returned a failure status on timeout
+        if: steps.test_app_log_timeout.outputs.status != 'failure'
+        run: exit 1
+
+      - name: Create crashing app
+        run: |
+          cp -r test/app-run test/app-crash
+          cat > test/app-crash/source/RunApp.mc << 'EOF'
+          using Toybox.Application;
+          using Toybox.System;
+          using Toybox.Timer;
+          using Toybox.WatchUi;
+
+          class RunApp extends Application.AppBase {
+              private var _timer;
+              private var _count = 0;
+
+              function initialize() {
+                  AppBase.initialize();
+                  System.println("CRASH_APP_STARTED");
+              }
+
+              function getInitialView() {
+                  _timer = new Timer.Timer();
+                  _timer.start(method(:onTick), 500, true);
+                  return [new WatchUi.View()];
+              }
+
+              function onTick() {
+                  _count += 1;
+                  System.println("CRASH_TICK_" + _count);
+                  if (_count == 1) {
+                      System.println("ABOUT_TO_CRASH");
+                      var value = null;
+                      value.toString();
+                  }
+              }
+          }
+          EOF
+      - name: Run full app that crashes
+        id: test_app_crash
+        uses: ./
+        with:
+          path: test/app-crash
+          device: fr945
+          typecheck: '0'
+          mode: app
+          timeout: '20'
+        continue-on-error: true
+      - name: Check that app mode returned a failure status on crash
+        if: steps.test_app_crash.outputs.status != 'failure'
         run: exit 1

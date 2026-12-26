@@ -2,3 +2,5 @@
 /test/app/key.pem
 /test/app/bin
 /test/app-settings/bin
+/test/app-run/bin
+/test/app-crash/bin
