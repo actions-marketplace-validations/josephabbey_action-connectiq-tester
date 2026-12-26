@@ -108,6 +108,19 @@ if [[ ! -f bin/app.prg ]]; then
 	exit 1
 fi
 
+#in app mode, make the simulator launch applications in normal mode rather than glance mode
+if [[ $MODE == app ]]
+then
+	info "Configuring simulator to launch applications in normal mode..."
+	SIMULATOR_INI="$HOME/.Garmin/ConnectIQ/simulator.ini"
+	mkdir -p "$(dirname "$SIMULATOR_INI")"
+	if [[ -f "$SIMULATOR_INI" ]]
+	then
+		sed -i '/^Glance=/d' "$SIMULATOR_INI"
+	fi
+	echo "Glance=0" >> "$SIMULATOR_INI"
+fi
+
 #create a fake display and run the simulator
 info "Launching simulator..."
 
