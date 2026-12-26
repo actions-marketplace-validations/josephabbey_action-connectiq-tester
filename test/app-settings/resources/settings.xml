@@ -1,0 +1,5 @@
+<settings>
+	<setting propertyKey="@Properties.testSetting" title="@Strings.test_setting_title">
+		<settingConfig type="alphaNumeric" />
+	</setting>
+</settings>

@@ -1,0 +1,4 @@
+<resources>
+	<string id="application_name">SettingsApp</string>
+	<string id="test_setting_title">Test Setting</string>
+</resources>

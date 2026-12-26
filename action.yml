@@ -12,16 +12,25 @@ inputs:
   certificate:
     description: "The path of the certificate used to compile the application relatively to the path of the application"
     required: false
+  settings:
+    description: "The path of the settings file (*.set) to load onto the simulator relatively to the path of the application"
+    required: false
+  typecheck:
+    description: "The type checking level for monkeyc (0=off, 1=gradual, 2=informative, 3=strict)"
+    required: false
+    default: '3'
 outputs:
   status:
     description: "'success' if tests succeeded, 'failure' if not"
 runs:
   using: 'docker'
-  image: 'Dockerfile'
+  image: 'docker://ghcr.io/josephabbey/action-connectiq-tester:latest'
   args:
     - ${{inputs.path}}
     - ${{inputs.device}}
     - ${{inputs.certificate}}
+    - ${{inputs.settings}}
+    - ${{inputs.typecheck}}
 branding:
   icon: 'triangle'
   color: 'blue'

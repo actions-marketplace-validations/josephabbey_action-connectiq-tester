@@ -3,14 +3,19 @@ name: Test the action
 permissions:
   contents: read
 
-# this will be executed on every push on a branch (hence on every commit), but not when pushing a tag
 on:
   push:
-    branches:
-      - '*'
+    branches-ignore:
+      - master
+  workflow_run:
+    workflows:
+      - Build and publish Docker image
+    types:
+      - completed
 
 jobs:
   test:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -55,4 +60,70 @@ jobs:
         continue-on-error: true
       - name: Check that action returned a success status
         if: steps.test_working_custom_certificate.outputs.status != 'success'
+        run: exit 1
+
+      # check typecheck level
+      - name: Add untyped test that fails strict type checking
+        run: |
+          cat > test/app/source/test/TypeCheckTest.mc << 'EOF'
+          import Toybox.Lang;
+          import Toybox.Test;
+
+          module TypeCheckTest {
+              var value as Number or Null = 1;
+
+              function takesNumber(x as Number) as Number {
+                  return x;
+              }
+              (:test)
+              function testUntyped(logger as Logger) as Boolean {
+                  return takesNumber(value) == 1;
+              }
+          }
+          EOF
+      - name: Test action fails with default strict typecheck level (3)
+        id: test_typecheck_strict
+        uses: ./
+        with:
+          path: test/app
+          device: fr945
+        continue-on-error: true
+      - name: Check that action returned a failure status
+        if: steps.test_typecheck_strict.outputs.status != 'failure'
+        run: exit 1
+
+      - name: Test action succeeds with typecheck level 0
+        id: test_typecheck_off
+        uses: ./
+        with:
+          path: test/app
+          device: fr945
+          typecheck: '0'
+        continue-on-error: true
+      - name: Check that action returned a success status
+        if: steps.test_typecheck_off.outputs.status != 'success'
+        run: exit 1
+
+      # check settings file loading
+      - name: Test settings app fails without settings file
+        id: test_settings_missing
+        uses: ./
+        with:
+          path: test/app-settings
+          device: fr945
+        continue-on-error: true
+      - name: Check that action returned a failure status
+        if: steps.test_settings_missing.outputs.status != 'failure'
+        run: exit 1
+
+      - name: Test settings app succeeds with custom settings file
+        id: test_settings_loaded
+        uses: ./
+        with:
+          path: test/app-settings
+          device: fr945
+          settings: custom.set
+        continue-on-error: true
+      - name: Check that action returned a success status
+        if: steps.test_settings_loaded.outputs.status != 'success'
         run: exit 1

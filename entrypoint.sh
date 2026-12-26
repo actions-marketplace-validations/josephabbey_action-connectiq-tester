@@ -7,6 +7,8 @@ set -e
 APP_PATH=$1
 DEVICE_ID=$2
 CERTIFICATE_PATH=$3
+SETTINGS_PATH=$4
+TYPECHECK_LEVEL=${5:-3}
 
 function info {
 	#retrieve message from the parameter
@@ -37,8 +39,8 @@ then
 fi
 
 #run tests
-info "Running tests on device [$DEVICE_ID] with certificate [$CERTIFICATE_PATH]..."
-tester.sh "$DEVICE_ID" "$CERTIFICATE_PATH" | info
+info "Running tests on device [$DEVICE_ID] with certificate [$CERTIFICATE_PATH], settings [$SETTINGS_PATH], typecheck level [$TYPECHECK_LEVEL]..."
+tester.sh "$DEVICE_ID" "$CERTIFICATE_PATH" "$SETTINGS_PATH" "$TYPECHECK_LEVEL" | info
 result="${PIPESTATUS[0]}"
 info "Test finished with result code $result"
 
