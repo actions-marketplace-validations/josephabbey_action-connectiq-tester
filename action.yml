@@ -1,5 +1,5 @@
-name: "ConnectIQ Tester"
-description: "Test a ConnectIQ application"
+name: "Garmin ConnectIQ Tester"
+description: "Test a Garmin ConnectIQ application"
 inputs:
   path:
     description: "The path of the application to test"
