@@ -96,6 +96,10 @@ if [[ $MODE == test ]]
 then
 	compile_args+=(-t)
 fi
+if [[ $MODE == app ]]
+then
+	compile_args+=(--release)
+fi
 
 if ! monkeyc "${compile_args[@]}"; then
 	info "Compilation failed!"
