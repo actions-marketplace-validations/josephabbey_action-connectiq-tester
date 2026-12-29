@@ -37,6 +37,8 @@ In `app` mode the application is compiled without unit tests and run in the simu
 * The application crashes (failure).
 * `timeout` seconds elapse (success if no `log-pattern` was given, failure if the pattern was not matched).
 
+The Connect IQ simulator's shell connection can occasionally stall during startup. When settings are loaded, the action retries the settings initialization if it stalls. In `app` mode it also retries the application launch up to three times when the expected log pattern is not produced by an attempt; `timeout` applies to each attempt.
+
 ```yaml
 - name: Run application until ready
   uses: josephabbey/action-connectiq-tester@v1

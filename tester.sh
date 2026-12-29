@@ -13,8 +13,55 @@ LOG_PATTERN=$7
 #BUG it's not possible to set this flag, as monkeydo returns a non-zero exit code even when tests succeed
 #set -e
 
-#kill child processes when this script exits
-trap 'pids=$(jobs -p); [[ -n $pids ]] && kill $pids 2>/dev/null || true' EXIT
+active_pgid=""
+
+#stop the active monkeydo process group and any other background jobs
+function cleanup {
+	if [[ -n $active_pgid ]]
+	then
+		kill -TERM -- "-$active_pgid" 2>/dev/null || true
+		sleep 0.1
+		kill -KILL -- "-$active_pgid" 2>/dev/null || true
+		active_pgid=""
+	fi
+	pids=$(jobs -p)
+	[[ -n $pids ]] && kill $pids 2>/dev/null || true
+}
+trap cleanup EXIT
+
+#start a command in its own process group so the whole process tree can be stopped reliably
+#the resulting process group id is stored in started_pgid
+function start_process_group {
+	local log_file=$1
+	shift
+	: > "$log_file"
+	setsid "$@" > "$log_file" 2>&1 &
+	started_pgid=$!
+	active_pgid=$started_pgid
+}
+
+#stop a process group started by start_process_group
+function stop_process_group {
+	local pgid=$1
+	[[ -n $pgid ]] || return 0
+
+	kill -TERM -- "-$pgid" 2>/dev/null || true
+	local i
+	for i in $(seq 1 10)
+	do
+		if ! kill -0 -- "-$pgid" 2>/dev/null
+		then
+			break
+		fi
+		sleep 0.1
+	done
+	kill -KILL -- "-$pgid" 2>/dev/null || true
+	wait "$pgid" 2>/dev/null || true
+	if [[ $active_pgid == "$pgid" ]]
+	then
+		active_pgid=""
+	fi
+}
 
 #info displays a message passed as a parameter or reads it from stdin
 function info {
@@ -142,9 +189,68 @@ then
 	info "Loading settings file [$SETTINGS_PATH]..."
 	#run a nonexistent test first so the simulator registers the app and initializes APP.SET
 	#otherwise the simulator overwrites any pre-placed APP.SET with default property values on first launch
-	monkeydo bin/app.prg "$DEVICE_ID" -t __connectiq_tester_init_settings__ > /dev/null 2>&1
-	mkdir -p /tmp/com.garmin.connectiq/GARMIN/APPS/SETTINGS
-	cp "$SETTINGS_PATH" /tmp/com.garmin.connectiq/GARMIN/APPS/SETTINGS/APP.SET
+	settings_dir=/tmp/com.garmin.connectiq/GARMIN/APPS/SETTINGS
+	settings_file="$settings_dir/APP.SET"
+	rm -f "$settings_file"
+	init_attempts=${CIQ_INIT_ATTEMPTS:-3}
+	init_timeout=${CIQ_INIT_TIMEOUT:-60}
+	init_log=/tmp/init.log
+	init_ok=false
+	attempt=1
+	while (( attempt <= init_attempts ))
+	do
+		info "Initializing application settings (attempt $attempt/$init_attempts)..."
+		start_process_group "$init_log" monkeydo bin/app.prg "$DEVICE_ID" -t __connectiq_tester_init_settings__
+		init_pid=$started_pgid
+		start_seconds=$SECONDS
+		init_timed_out=false
+		while kill -0 "$init_pid" 2>/dev/null
+		do
+			if (( SECONDS - start_seconds >= init_timeout ))
+			then
+				init_timed_out=true
+				info "Settings initialization timed out after ${init_timeout}s; stopping and retrying..."
+				break
+			fi
+			sleep 0.2
+		done
+		if kill -0 "$init_pid" 2>/dev/null
+		then
+			stop_process_group "$init_pid"
+		else
+			wait "$init_pid" 2>/dev/null || true
+			#clean up any stray child processes left in the group
+			stop_process_group "$init_pid"
+		fi
+		#give the simulator a moment to finish writing APP.SET
+		for _ in $(seq 1 10)
+		do
+			[[ -f "$settings_file" ]] && break
+			sleep 0.2
+		done
+		#A natural exit keeps the original behaviour (including apps that do not create APP.SET).
+		#A stalled launch only counts as successful if it did manage to initialize APP.SET.
+		if [[ -f "$settings_file" ]] || [[ $init_timed_out != true ]]
+		then
+			init_ok=true
+			break
+		fi
+		if [[ -s "$init_log" ]]
+		then
+			info "Settings initialization output:"
+			info < "$init_log"
+		fi
+		((attempt++))
+		sleep 1
+	done
+
+	if [[ $init_ok != true ]]
+	then
+		info "Failure! Application settings were not initialized after $init_attempts attempt(s)."
+		exit 1
+	fi
+	mkdir -p "$settings_dir"
+	cp "$SETTINGS_PATH" "$settings_file"
 fi
 
 #run the application without the test suite
@@ -157,74 +263,112 @@ then
 	fi
 
 	app_result_file=/tmp/app.log
-	: > "$app_result_file"
-
-	timeout --signal=TERM --kill-after=5 "$APP_TIMEOUT" monkeydo bin/app.prg "$DEVICE_ID" > "$app_result_file" 2>&1 &
-	run_pid=$!
-
-	matched=false
-	while kill -0 "$run_pid" 2>/dev/null
+	app_attempts=${CIQ_APP_ATTEMPTS:-3}
+	app_succeeded=false
+	attempt=1
+	while (( attempt <= app_attempts ))
 	do
+		info "Starting application (attempt $attempt/$app_attempts)..."
+		start_process_group "$app_result_file" monkeydo bin/app.prg "$DEVICE_ID"
+		app_pid=$started_pgid
+		start_seconds=$SECONDS
+		matched=false
+		timed_out=false
+
+		while kill -0 "$app_pid" 2>/dev/null
+		do
+			if [[ -n $LOG_PATTERN ]] && grep -Eq -- "$LOG_PATTERN" "$app_result_file" 2>/dev/null
+			then
+				matched=true
+				info "Log matched pattern [$LOG_PATTERN], stopping application..."
+				break
+			fi
+			if (( SECONDS - start_seconds >= APP_TIMEOUT ))
+			then
+				timed_out=true
+				info "Application attempt $attempt timed out after ${APP_TIMEOUT}s."
+				break
+			fi
+			sleep 0.2
+		done
+
+		local_rc=0
+		if kill -0 "$app_pid" 2>/dev/null
+		then
+			stop_process_group "$app_pid"
+			local_rc=124
+		else
+			wait "$app_pid" 2>/dev/null
+			local_rc=$?
+			#clean up any stray child processes left in the group
+			stop_process_group "$app_pid"
+		fi
+
+		#the pattern may have been logged just before the application stopped
 		if [[ -n $LOG_PATTERN ]] && grep -Eq -- "$LOG_PATTERN" "$app_result_file" 2>/dev/null
 		then
 			matched=true
-			info "Log matched pattern [$LOG_PATTERN], stopping application..."
-			kill "$run_pid" 2>/dev/null || true
+		fi
+
+		#in any case, print the result
+		info < "$app_result_file"
+
+		if [[ $matched == true ]]
+		then
+			info "Success! Log matched pattern [$LOG_PATTERN]."
+			app_succeeded=true
 			break
 		fi
-		sleep 0.2
-	done
 
-	wait "$run_pid" 2>/dev/null
-	rc=$?
+		if [[ $local_rc -eq 2 ]] || grep -q "Encountered an app crash." "$app_result_file" 2>/dev/null
+		then
+			info "Failure! Application crashed."
+			break
+		fi
 
-	#in any case, print the result
-	info < "$app_result_file"
+		if [[ -z $LOG_PATTERN ]]
+		then
+			if [[ $timed_out == true ]]
+			then
+				info "Success! Application ran for [$APP_TIMEOUT]s without crashing."
+				app_succeeded=true
+				break
+			fi
+			if [[ $local_rc -ne 0 ]]
+			then
+				info "Failure! Application exited with code [$local_rc]."
+				break
+			fi
+			info "Success! Application exited normally."
+			app_succeeded=true
+			break
+		fi
 
-	if [[ $matched == true ]]
-	then
-		info "Success! Log matched pattern [$LOG_PATTERN]."
-		exit 0
-	fi
+		if (( attempt < app_attempts ))
+		then
+			info "Log pattern was not matched on attempt $attempt; retrying application launch..."
+			((attempt++))
+			sleep 1
+			continue
+		fi
 
-	if [[ $rc -eq 2 ]] || grep -q "Encountered an app crash." "$app_result_file" 2>/dev/null
-	then
-		info "Failure! Application crashed."
-		exit 1
-	fi
-
-	#the pattern may have been logged just before the application stopped
-	if [[ -n $LOG_PATTERN ]] && grep -Eq -- "$LOG_PATTERN" "$app_result_file" 2>/dev/null
-	then
-		info "Success! Log matched pattern [$LOG_PATTERN]."
-		exit 0
-	fi
-
-	if [[ $rc -eq 124 ]]
-	then
-		if [[ -n $LOG_PATTERN ]]
+		if [[ $timed_out == true ]]
 		then
 			info "Failure! Log pattern [$LOG_PATTERN] was not matched before timeout."
-			exit 1
+		elif [[ $local_rc -ne 0 ]]
+		then
+			info "Failure! Application exited with code [$local_rc]."
+		else
+			info "Failure! Log pattern [$LOG_PATTERN] was not matched before the application exited."
 		fi
-		info "Success! Application ran for [$APP_TIMEOUT]s without crashing."
+		break
+	done
+
+	if [[ $app_succeeded == true ]]
+	then
 		exit 0
 	fi
-
-	if [[ $rc -ne 0 ]]
-	then
-		info "Failure! Application exited with code [$rc]."
-		exit 1
-	fi
-
-	if [[ -n $LOG_PATTERN ]]
-	then
-		info "Failure! Log pattern [$LOG_PATTERN] was not matched before the application exited."
-		exit 1
-	fi
-
-	info "Success! Application exited normally."
-	exit 0
+	exit 1
 fi
 
 #run tests
